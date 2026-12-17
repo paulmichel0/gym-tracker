@@ -97,6 +97,16 @@ svg.chart{width:100%;height:180px;display:block}
 .warmup-btn{width:26px;height:26px;border-radius:50%;border:1.5px solid var(--border);background:none;color:var(--text2);font-size:10px;font-weight:800;cursor:pointer;flex-shrink:0;display:flex;align-items:center;justify-content:center;-webkit-tap-highlight-color:transparent;transition:all .15s}
 .warmup-btn.on{background:var(--accent);border-color:var(--accent);color:#fff}
 .set-row.warmup{opacity:.55}
+.set-row.pr input{border-color:#f59e0b;background:#fffbeb}
+.set-row.pr .set-num::after{content:'🏆';display:block;font-size:11px;line-height:1}
+.wu-hint{font-size:11px;color:var(--text2);margin:-2px 0 8px 56px}
+.pr-toast{position:fixed;top:14px;left:50%;transform:translate(-50%,-140%);z-index:500;background:linear-gradient(135deg,#f59e0b,#d97706);color:#fff;border-radius:14px;padding:12px 18px;box-shadow:0 8px 28px rgba(217,119,6,.45);display:flex;align-items:center;gap:12px;max-width:calc(100% - 28px);width:max-content;transition:transform .35s cubic-bezier(.2,1.4,.4,1);pointer-events:none}
+.pr-toast.show{transform:translate(-50%,0)}
+.pr-toast .pr-ico{font-size:30px;line-height:1;animation:prPop .6s ease-out}
+.pr-toast .pr-title{font-weight:800;font-size:15px}
+.pr-toast .pr-sub{font-size:12px;opacity:.92;margin-top:2px}
+@keyframes prPop{0%{transform:scale(.3) rotate(-20deg)}60%{transform:scale(1.25) rotate(8deg)}100%{transform:scale(1) rotate(0)}}
+.avg-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:6px}
 .ex-stats{display:flex;gap:12px;padding:8px 16px;font-size:12px;color:var(--text2);border-bottom:1px solid var(--border)}
 .ex-stats span{display:flex;align-items:center;gap:4px}
 .ex-stats strong{color:var(--accent2);font-weight:700}
@@ -177,6 +187,7 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
     </button>
   </div>
   <button class="finish-fab" id="finish-fab" onclick="finishWorkout()">✓ Finish Workout</button>
+  <div class="pr-toast" id="pr-toast"><div class="pr-ico">🏆</div><div><div class="pr-title" id="pr-toast-title"></div><div class="pr-sub" id="pr-toast-sub"></div></div></div>
 
   <!-- HISTORY -->
   <div id="screen-history" class="screen">
@@ -622,6 +633,23 @@ function heatmapSvg() {
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;display:block;margin:auto">${cells}</svg>`;
 }
 
+// Average training days per week over rolling windows. A window longer than the
+// history is shortened to the history, so a new user isn't averaged against empty weeks.
+function avgPerWeek() {
+  const DAY=86400000;
+  const today=new Date(); today.setHours(0,0,0,0);
+  const days=[...new Set(appData.workouts.map(w=>localDayKey(new Date(w.date))))]
+    .map(k=>{ const [y,m,d]=k.split('-').map(Number); return new Date(y,m-1,d).getTime(); });
+  if (!days.length) return [];
+  const spanWeeks=Math.max(1,(Math.round((today-Math.min(...days))/DAY)+1)/7);
+  const calc=(weeks)=>{
+    const w=Math.min(weeks??spanWeeks, spanWeeks);
+    const from=today.getTime()-(Math.round(w*7)-1)*DAY;
+    return days.filter(t=>t>=from).length / w;
+  };
+  return [['4 wks',calc(4)],['3 mo',calc(13)],['12 mo',calc(52)],['All',calc(null)]];
+}
+
 function renderHome() {
   document.getElementById('home-date').textContent = new Date().toLocaleDateString('en-US',{weekday:'long',year:'numeric',month:'long',day:'numeric'});
   const n = appData.workouts.length;
@@ -653,6 +681,10 @@ function renderHome() {
         <div style="font-size:12px;color:var(--text2)">last 16 weeks</div>
       </div>
       ${heatmapSvg()}
+      <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">
+        <div style="font-size:13px;color:var(--text2)">Avg training days / week</div>
+        <div class="avg-grid">${avgPerWeek().map(([l,v])=>`<div class="mini-stat"><div class="mini-val">${v.toFixed(1)}</div><div class="mini-label">${l}</div></div>`).join('')}</div>
+      </div>
       <div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">
         <div style="font-size:13px;color:var(--text2)">Total volume lifted</div>
         <div style="font-weight:700;color:var(--accent2)">${tonStr}</div>
@@ -722,21 +754,22 @@ function renderExList() {
       </div>
       ${statsHtml}
       <div class="sets-area">
+        ${ex.wuFrom ? `<div class="wu-hint">Warm-up pre-filled from ${new Date(ex.wuFrom).toLocaleDateString('en-US',{month:'short',day:'numeric'})}</div>` : ''}
         <div style="display:flex;font-size:11px;color:var(--text2);font-weight:600;letter-spacing:.5px;margin-bottom:6px;padding:0 24px 0 56px">
           <span style="flex:1.4;text-align:center">WEIGHT</span>
           <span style="flex:1;text-align:center;margin-left:6px">REPS</span>
           <span style="width:28px"></span>
         </div>
         ${ex.sets.map((s,si)=>`
-          <div class="set-row${s.warmup?' warmup':''}">
+          <div class="set-row${s.warmup?' warmup':''}${isPRSet(s,stats.pr)?' pr':''}" id="set-${ei}-${si}">
             <button class="warmup-btn${s.warmup?' on':''}" onclick="togWarmup(${ei},${si})" title="Warm-up">W</button>
             <span class="set-num">${si+1}</span>
             <div class="weight-wrap">
-              <input type="number" inputmode="decimal" placeholder="0" value="${s.w||''}" oninput="upd(${ei},${si},'w',this.value)">
+              <input type="number" inputmode="decimal" placeholder="0" value="${s.w||''}" oninput="upd(${ei},${si},'w',this.value)" onchange="checkPR(${ei})">
               <button class="unit-btn ${s.u==='kg'?'active':''}" onclick="togUnit(${ei},${si})">${s.u}</button>
             </div>
             <div class="reps-wrap">
-              <input type="number" inputmode="numeric" placeholder="0" value="${s.r||''}" oninput="upd(${ei},${si},'r',this.value)">
+              <input type="number" inputmode="numeric" placeholder="0" value="${s.r||''}" oninput="upd(${ei},${si},'r',this.value)" onchange="checkPR(${ei})">
               <span class="reps-label">reps</span>
             </div>
             <button class="btn-danger" onclick="removeSet(${ei},${si})">
@@ -774,6 +807,43 @@ function togWarmup(ei,si) {
   wk.exercises[ei].sets[si].warmup = !wk.exercises[ei].sets[si].warmup;
   saveActive();
   renderExList();
+  checkPR(ei);
+}
+
+// ── PERSONAL RECORDS ──
+// Same rule as the PR shown on the card: heavier, or same weight for more reps.
+// Compared against the history getExStats uses (this gym, else all gyms).
+function setBeats(a, b) { return !b || a.wKg > b.wKg + 0.01 || (Math.abs(a.wKg-b.wKg) <= 0.01 && a.r > b.r); }
+function workingSet(s) {
+  const r = parseInt(s.r)||0;
+  return (!s.warmup && r > 0) ? {wKg:setKg(s), r, w:parseFloat(s.w)||0, u:s.u} : null;
+}
+function isPRSet(s, hist) { const e = workingSet(s); return !!(e && hist && setBeats(e, hist)); }
+function fmtSet(e) { return e.wKg > 0 ? `${e.w} ${e.u} × ${e.r}` : `Bodyweight × ${e.r}`; }
+
+function checkPR(ei) {
+  const ex = wk && wk.exercises[ei]; if (!ex) return;
+  const hist = getExStats(ex.name, currentGym()).pr;
+  ex.sets.forEach((s,si)=>{ const row=document.getElementById(`set-${ei}-${si}`); if (row) row.classList.toggle('pr', isPRSet(s,hist)); });
+  if (!hist) return;   // first time doing this exercise — nothing to beat yet
+  let best = null;
+  for (const s of ex.sets) { const e = workingSet(s); if (e && setBeats(e, best)) best = e; }
+  if (!best || !setBeats(best, hist)) return;
+  if (ex.prShown && !setBeats(best, ex.prShown)) return;   // already celebrated this (or a better) set
+  ex.prShown = {wKg:best.wKg, r:best.r};
+  saveActive();
+  showPRToast(ex.name, best, hist);
+}
+
+let prToastTimer = null;
+function showPRToast(name, best, hist) {
+  document.getElementById('pr-toast-title').textContent = `New PR! ${name}`;
+  document.getElementById('pr-toast-sub').textContent = `${fmtSet(best)}  ·  previous best ${fmtSet(hist)}`;
+  const t = document.getElementById('pr-toast');
+  t.classList.remove('show'); void t.offsetWidth; t.classList.add('show');
+  if (navigator.vibrate) navigator.vibrate([80,60,160]);
+  clearTimeout(prToastTimer);
+  prToastTimer = setTimeout(()=>t.classList.remove('show'), 4000);
 }
 function removeEx(ei) { wk.exercises.splice(ei,1); saveActive(); renderExList(); }
 
@@ -818,6 +888,7 @@ function getExStats(name, gym) {
 
 async function finishWorkout() {
   if (!wk || !wk.exercises.length) { alert('Add at least one exercise first!'); return; }
+  wk.exercises.forEach(ex=>{ delete ex.prShown; delete ex.wuFrom; });
   const saved = wk;
   const prevLastGym = appData.lastGym;
   appData.workouts.push(saved);
@@ -873,10 +944,32 @@ function filterEx() {
   else cw.style.display = 'none';
 }
 
+// Warm-up sets from the most recent session of this exercise that had any —
+// at the current gym first (different machines), else at any gym.
+function usualWarmup(name, gym) {
+  const find = (onlyGym) => {
+    for (let i=appData.workouts.length-1; i>=0; i--) {
+      const w = appData.workouts[i];
+      if (onlyGym && w.gym !== onlyGym) continue;
+      for (const ex of w.exercises) {
+        if (ex.name !== name) continue;
+        const wu = ex.sets.filter(s=>s.warmup && ((parseFloat(s.w)||0)>0 || (parseInt(s.r)||0)>0));
+        if (wu.length) return {date:w.date, sets:wu.map(s=>({w:s.w, u:s.u, r:s.r, warmup:true}))};
+      }
+    }
+    return null;
+  };
+  return (gym && find(gym)) || find(null);
+}
+
 function pickEx(name) {
   if (!wk) return;
   if (!wk.exercises.some(e=>e.name===name)) {
-    wk.exercises.push({name, sets:[{w:'',u:'kg',r:'',warmup:false}]});
+    const wu = usualWarmup(name, currentGym());
+    const unit = wu ? wu.sets[wu.sets.length-1].u : 'kg';
+    const ex = {name, sets:[...(wu?wu.sets:[]), {w:'',u:unit,r:'',warmup:false}]};
+    if (wu) ex.wuFrom = wu.date;
+    wk.exercises.push(ex);
     saveActive();
   }
   document.getElementById('modal').classList.remove('open');
